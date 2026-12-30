@@ -114,6 +114,7 @@ Real runs. Claude Haiku got two vague tasks, a group comparison on a small data 
 - An empty list is no proof that nothing was decided. Choices of method, model, algorithm, wording and structure are mostly invisible to it, unless the agent says so in words it knows.
 - Common forms of keys, tokens and passwords are shown as `[hidden]`. A secret in another form is shown as it stands in the code, so look before you share a list or commit `.mollae/`.
 - It matches words and numbers. It can call something told when the message has the same number near the same subject for another reason, and it can miss a paraphrase.
+- A command that ended with an error is not read, even if part of it ran. A deletion in `rm old.py && pytest` is missed when the tests fail.
 - Work done by subagents is stored in other files and is not read. Neither are PowerShell commands or notebooks written as whole files.
 - Thinking is often empty in session files, so choices made only there are often lost.
 - The session file format is internal to Claude Code and may change.

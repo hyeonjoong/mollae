@@ -17,7 +17,16 @@ def _load(a: argparse.Namespace) -> tuple[Report, Path]:
     # Answers live in the project the session was about, or here when that folder is gone or from another machine.
     root = Path(session.cwd) if session.cwd and Path(session.cwd).is_dir() else Path.cwd()
     git = (Path(a.repo) if a.repo else root, a.base) if a.base else None
-    return analyse(session, last_turn=a.last, git=git), root
+    # The list leaves out what became a rule. A record must keep it, and mark must be able to change it.
+    ruled = {k for k, v in store.load(root).items() if v["answer"] == "rule"} if a.what in ("export", "mark") else set()
+    return analyse(session, last_turn=a.last, git=git, ruled=ruled), root
+
+
+def _ask(question: str) -> str:
+    try:
+        return input(question).strip()
+    except EOFError:  # Ctrl-D means no more to say
+        return ""
 
 
 def _review(report: Report, root: Path) -> int:
@@ -45,11 +54,11 @@ def _review(report: Report, root: Path) -> int:
         if key == "f":
             store.save(root, d, "fine")
         elif key == "c":
-            note = input("what should it be? (Enter to leave open)> ").strip()
+            note = _ask("what should it be? (Enter to leave open)> ")
             store.save(root, d, "change", note)
             to_change.append((d, note))
         elif key == "r":
-            store.save(root, d, "rule", input(f"rule text (Enter for: {d.text})> ").strip())
+            store.save(root, d, "rule", _ask(f"rule text (Enter for: {d.text})> "))
     if to_change:
         print("\nPaste this to the agent:\n\n" + change_request(to_change))
     if (root / ".mollae" / "rules.md").exists():

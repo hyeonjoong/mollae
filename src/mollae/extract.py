@@ -14,8 +14,10 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
+from posixpath import join, normpath
 
 from .match import SORTS, Topic, canonical, concept_of
+from .transcript import heredocs
 
 HARD, MEDIUM, EASY = 3, 2, 1
 
@@ -501,7 +503,7 @@ def from_file(path: str, before: str | None, after: str, own: set[str], piece: b
 
 def segments(command: str) -> list[list[str]]:
     """Split a shell line into simple commands of words. Quotes are respected, here-documents are dropped."""
-    command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", r"\3", command, flags=re.S | re.M)
+    command = heredocs(command)[0]
     out: list[list[str]] = [[]]
     word, quote, started, i = "", "", False, 0
 
@@ -553,22 +555,67 @@ INSTALLERS = [
 TAKES_VALUE = {"-r", "-c", "-e", "-t", "--target", "--index-url", "-i", "--requirement", "--editable", "--prefix", "--group", "--python", "-w", "--extra-index-url", "--constraint"}
 
 
+def without_redirects(words: list[str]) -> list[str]:
+    """Drop 2>&1, > file and the like, which are not arguments."""
+    out, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+        elif m := re.match(r"(?:\d?>>?|&>>?|<)(.*)$", w, re.S):
+            skip = not m[1]
+        else:
+            out.append(w)
+    return out
+
+
+def bare_command(words: list[str]) -> list[str]:
+    while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("sudo", "time", "env", "command", "nohup", "then", "do", "else")):
+        words = words[1:]
+    return words
+
+
+def files_moved(command: str, folder: str) -> Iterator[tuple[str, str | None]]:
+    """Files and folders a command renames or deletes: the old full path, and the new one or None."""
+    for words in segments(command):
+        words = bare_command(without_redirects(words))
+        if words[:1] == ["git"] and words[1:2] in (["rm"], ["mv"]) and "--cached" not in words:
+            words = words[1:]
+        if not words:
+            continue
+        names = [w for w in words[1:] if not w.startswith("-")]
+        full = [normpath(join(folder, w)) if (folder or w.startswith("/")) and not re.search(r"[$~`]", w) else "" for w in names]
+        if words[0] == "cd":
+            folder = full[0] if full else ""  # after cd to an unknown place, relative names are not followed
+        elif words[0] in ("rm", "unlink"):
+            yield from ((f, None) for f in full if f)
+        elif words[0] == "mv" and len(full) > 1 and full[-1]:
+            into = len(full) > 2 or names[-1].endswith("/") or names[-1] in (".", "..") or ("." in base(full[0]) and "." not in base(full[-1]))
+            yield from ((f, join(full[-1], base(f)) if into else full[-1]) for f in full[:-1] if f)
+
+
+def _is_own(path: str, made: set[str]) -> bool:
+    """Whether the agent made this file. A name without a folder fits any folder."""
+    p = path.rstrip("/").removeprefix("./")
+    return any(fnmatch(m, p) or fnmatch(m, "*/" + p) or p.endswith("/" + m) for m in made)
+
+
 def from_command(command: str, made: set[str]) -> Iterator[Decision]:
-    """Choices made by running something. The set called made holds names of files the agent itself created, and grows."""
+    """Choices made by running something. The set called made holds files the agent itself created, and grows."""
     for words in segments(command):
         yield from _one_command(words, made)
         made |= written_by(words)
 
 
 def _one_command(words: list[str], made: set[str]) -> Iterator[Decision]:
-    while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("sudo", "time", "env", "command", "nohup", "then", "do", "else")):
-        words = words[1:]
+    words = bare_command(words)
     if len(words) >= 3 and re.fullmatch(r"(?:.*/)?python[\d.]*", words[0]) and words[1] == "-m" and words[2] == "pip":
         words = words[2:]
     if not words:
         return
     shown = " ".join(words)[:140]
-    words = [base(words[0]) or words[0], *words[1:]]
+    words = without_redirects([base(words[0]) or words[0], *words[1:]])
+    if not words:
+        return
     for start in INSTALLERS:
         if tuple(words[: len(start)]) == start:
             skip = False
@@ -583,7 +630,7 @@ def _one_command(words: list[str], made: set[str]) -> Iterator[Decision]:
         yield from _git(words, shown)
     elif words[0] in ("rm", "unlink", "rmdir"):
         for w in words[1:]:
-            if w.startswith("-") or "$" in w or re.match(r"\d?>", w) or SCRATCH.search(w) or not base(w.rstrip("/")) or any(fnmatch(m, base(w.rstrip("/"))) for m in made):
+            if w.startswith("-") or "$" in w or re.match(r"\d?>", w) or SCRATCH.search(w) or not base(w.rstrip("/")) or _is_own(w, made):
                 continue
             yield Decision("removed", f"{w} was deleted", HARD, "command", shown, Topic({base(w), w}, needs="remove"))
     elif words[0] == "chmod" and any(re.fullmatch(r"0?[0-7]?[2367][2367][2367]|[ao]\+\w*w\w*", w) for w in words[1:]):
@@ -632,7 +679,7 @@ def _git(words: list[str], shown: str) -> Iterator[Decision]:
         yield Decision(
             "removed", f"uncommitted work was thrown away: {shown}", HARD, "command", shown, Topic({"git", "changes", "변경"} | {base(r) for r in rest if not r.startswith("-")}, needs="remove")
         )
-    elif verb == "rm":
+    elif verb == "rm" and "--cached" not in rest:  # with --cached the file stays
         for r in rest:
             if not r.startswith("-"):
                 yield Decision("removed", f"{r} was deleted", HARD, "command", shown, Topic({base(r), r}, needs="remove"))

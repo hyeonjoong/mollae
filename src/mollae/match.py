@@ -104,9 +104,10 @@ def concept_of(name: str) -> str:
 @lru_cache(maxsize=100_000)
 def numbers_in(text: str) -> set[float]:
     out: set[float] = set()
-    for m in re.finditer(r"(?<![\w.])-?(\d[\d,_]*(?:\.\d+)?)", text):
-        v = float(m[1].replace(",", "").replace("_", ""))
-        out.add(v)
+    # 1,000 is one number and 8080,8081 are two. Also .05 and 1e-6.
+    for m in re.finditer(r"(?<![\w.])-?((?:\d{1,3}(?:,\d{3})+(?!\d)|\d[\d_]*)(?:\.\d+)?|\.\d+)(e[+-]?\d{1,2}(?!\w))?", text, re.I):
+        v = float(m[1].replace(",", "").replace("_", "") + (m[2] or ""))
+        out |= {v, -v} if m[0].startswith("-") else {v}
         rest = text[m.end() :].lstrip(" -")
         for pattern, factors in UNITS:
             if re.match(pattern, rest, re.I):

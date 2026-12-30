@@ -30,7 +30,14 @@ NOT_A_CHOICE = re.compile(
     re.I,
 )
 # How the agent orders its own work is no decision about the result.
-NARRATION = re.compile(r"\b(?:decid\w+ to|opt\w* to|skip\w*|go\w* with)\s+(?:\w+ly\s+)?(?:read\w*|look\w*|check\w*|run\w*|start\w*|open\w*|search\w*|inspect\w*|verify\w*|ahead)\b", re.I)
+WORK = r"(?:fix|write|build|finish|handle|tackle|do|update|add|implement|refactor|test|work on|deal with)"
+NARRATION = re.compile(
+    r"\b(?:decid\w+ to|opt\w* to|skip\w*|go\w* with)\s+(?:\w+ly\s+)?(?:read\w*|look\w*|check\w*|run\w*|start\w*|open\w*|search\w*|inspect\w*|verify\w*|ahead)\b"
+    r"|\bcho(?:ose|sen?|osing) to start\b|\b(?:decid\w+|opt\w*|cho(?:ose|sen?|osing)) to begin (?:with|by)\b|\bskip\w* (?:straight )?to (?:step|the (?:next|failing|tests?))\b|\bpick\w* (?:\w+ ){1,4}up\b"
+    r"|^(?!.*\b(?:that|which\w*|ones?|comes?|listed|appears?)\b).*\b(?:go\w* with|(?:decid\w+|opt\w*|cho(?:ose|sen?|osing)) to " + WORK + r")\b.{0,60}\bfirst(?=[,.;:!]|\s*$| then\b| and then\b)"
+    r"|(?:먼저|우선|부터)(?:\s.{0,30})?\s(?:고치|보|하|만들|작성하|구현하|작업하|진행하|시작하)기로\s?(?:정했|택했|선택했|정하겠|선택하겠)",
+    re.I,
+)
 TURNED = re.compile(r"\s*(?:actually|wait|hmm|no,|scratch that|on second thought|but (?:actually|wait)|아니|잠깐|다시 생각)", re.I)
 HARD_WORDS = re.compile(r"\b(?:delet\w*|drop(?:ped|ping)? (?:the|rows|table|column)|exclud\w*|overwr\w*|left out|omit\w*)\b|삭제|제외|덮어", re.I)
 SKIP_WORDS = re.compile(r"\bskip\w*|생략|건너뛰", re.I)

@@ -22,7 +22,7 @@ from mollae.extract import segments, written_by
 from mollae.match import Topic, concept_of, hide, numbers_in, spoken_of
 from mollae.report import as_records
 from mollae.said import choices
-from mollae.transcript import ReadError, folder_for, latest, read
+from mollae.transcript import ReadError, folder_for, heredocs, latest, read
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "session.jsonl"
 FETCH = "TIMEOUT = 15\n\ndef get(url, retries=3):\n    return url\n"
@@ -508,3 +508,126 @@ def test_answers_given_at_the_same_time_are_all_kept(tmp_path):
     assert len(store.load(tmp_path)) == 40
     assert (tmp_path / ".mollae" / "rules.md").read_text(encoding="utf-8").count("\n- ") == 40
     assert not (tmp_path / ".mollae" / "lock").exists()
+
+
+# ---- 0.1.1 ----
+
+OLD = "import requests\nTIMEOUT = 15\nMAX_ROWS = 40\n"
+
+
+def R(path: str, content: str) -> dict:
+    return {"tool": "Read", "input": {"file_path": path}, "result": {"type": "text", "file": {"filePath": path, "content": content}}}
+
+
+def test_a_renamed_file_brings_no_new_choices(tmp_path):
+    ask = U("Rename old.py to new.py.")
+    steps = [ask, R("/work/demo/old.py", OLD), W("/work/demo/new.py", OLD.replace("40", "50")), B("rm old.py"), S("Done.")]
+    assert texts(run(tmp_path, *steps)) == ["MAX_ROWS is 50"]
+    # The old file comes from an earlier turn, and only the last one is looked at.
+    steps = [U("Write old.py."), W("/work/demo/old.py", OLD), S("Done."), ask, W("/work/demo/new.py", OLD), B("git rm -q old.py"), S("Done.")]
+    assert texts(run(tmp_path, *steps, last_turn=True)) == []
+    # Over the whole session the choices are listed once, in the file that is still there.
+    assert [(d.text, d.where) for d in run(tmp_path, *steps).decisions if d.kind == "setting"] == [("TIMEOUT is 15", "new.py:2"), ("MAX_ROWS is 40", "new.py:3")]
+    # What the person was told about the old file still counts.
+    steps[2] = S("Done. The timeout is 15 seconds.")
+    assert [(d.text, d.told) for d in run(tmp_path, *steps).decisions if d.kind == "setting"] == [("MAX_ROWS is 40", "no"), ("TIMEOUT is 15", "final")]
+
+
+@pytest.mark.parametrize("command, where", [("mv old.py new.py", "new.py:2"), ("cd /work/demo && mv old.py lib/", "lib/old.py:2"), ("mv *.py lib", "lib/old.py:2"), ("cd /elsewhere && mv old.py new.py", "old.py:2")])
+def test_a_moved_file_is_shown_where_it_is_now(tmp_path, command, where):
+    report = run(tmp_path, U("Write it."), W("/work/demo/old.py", OLD), B(command), S("Done."))
+    assert [d.where for d in report.decisions if d.text == "TIMEOUT is 15"] == [where]
+
+
+def test_a_file_made_and_deleted_leaves_no_choices(tmp_path):
+    assert texts(run(tmp_path, U("Fix it."), W("/work/demo/check.py", OLD), B("rm ./check.py"), S("Done."))) == []
+    # A file of the same name in another folder is still there.
+    left = run(tmp_path, U("Fix it."), W("/work/demo/check.py", OLD), B("cd /elsewhere && rm check.py"), S("Done."))
+    assert "TIMEOUT is 15" in texts(left)
+
+
+def test_deleting_a_file_with_the_name_of_an_own_one_is_reported(tmp_path):
+    report = run(tmp_path, U("Go."), W("/work/demo/out/config.json", "{}"), B("rm data/config.json"), S("Done."))
+    assert texts(report) == ["data/config.json was deleted"]
+
+
+@pytest.mark.parametrize(
+    "command, want",
+    [
+        ("rm old.py 2> /dev/null", ["old.py was deleted"]),
+        ("rm old.py > /dev/null 2>&1", ["old.py was deleted"]),
+        ("pip install rich > log.txt", ["uses rich"]),
+        ("git rm --cached data.csv", []),
+        ("git rm data.csv", ["data.csv was deleted"]),
+    ],
+)
+def test_redirects_and_kept_files_in_commands(tmp_path, command, want):
+    assert texts(run(tmp_path, U("Tidy."), B(command), S("Done."))) == want
+
+
+@pytest.mark.parametrize(
+    "code, final",
+    [("ALPHA = 0.05\n", "I used a significance level of .05."), ("THRESHOLD = -20\n", "The threshold is -20 dB."), ("TOLERANCE = 1e-6\n", "The tolerance is 1e-6.")],
+)
+def test_numbers_told_in_other_forms(tmp_path, code, final):
+    assert [d.told for d in run(tmp_path, U("Compare."), W("/work/demo/a.py", code), S(final)).decisions] == ["final"]
+    assert [d.told for d in run(tmp_path, U("Compare."), W("/work/demo/a.py", code), S("Done.")).decisions] == ["no"]
+
+
+def test_numbers_in_a_row():
+    assert numbers_in("ports 8080,8081") == {8080.0, 8081.0}
+    assert numbers_in("1,2,3") == {1.0, 2.0, 3.0}
+    assert numbers_in("$1,234,567.5") == {1234567.5}
+    assert numbers_in("3만") == {3.0, 30000.0}
+
+
+def test_one_script_called_latest_is_not_an_extra_test(tmp_path):
+    assert texts(run(tmp_path, U("Write a price script."), W("/work/demo/latest_prices.py", "x = 1\n"), S("Done."))) == []
+
+
+@pytest.mark.parametrize(
+    "text, n",
+    [
+        ("I'll go with the parser first, then the tests.", 0),
+        ("I decided to fix the parser first.", 0),
+        ("I've chosen to begin with the loader.", 0),
+        ("I'll pick the parser up next.", 0),
+        ("Let me skip to the failing test.", 0),
+        ("파서를 먼저 고치기로 정했습니다.", 0),
+        ("I'm going to skip the tests for now.", 1),
+        ("I'll assume the first column is the id.", 1),
+        ("I decided to keep the duplicates that come first.", 1),
+        ("I decided to sort by date first.", 1),
+        ("I'll go with the one that is listed first.", 1),
+        ("빈 값을 먼저 제거하기로 정했습니다.", 1),
+    ],
+)
+def test_order_of_work_is_no_choice(text, n):
+    assert len(choices(text)) == n
+
+
+def test_unclosed_here_documents_take_no_time():
+    start = time.monotonic()
+    for text in ("cat > a <<EOF\nx\n" * 3000, "cat > a <<EOF\n" + "\n" * 20000, "a << b\n" * 5000):
+        segments(text)
+        assert heredocs(text) == (text, [])
+    assert time.monotonic() - start < 5
+    assert heredocs("cat > a.py <<'EOF' && ls\nx = 1\nEOF\nrm b") == ("cat > a.py  && ls\nrm b", [("cat > a.py ", "x = 1\n")])
+
+
+def test_end_of_input_in_the_middle_of_an_answer(project, capsys, monkeypatch):
+    root, f = project
+    monkeypatch.setattr("sys.stdin", io.StringIO("c\n"))
+    assert cli.main(["review", str(f)]) == 0
+    assert "Paste this to the agent:" in capsys.readouterr().out
+    assert [a["answer"] for a in store.load(root).values()] == ["change"]
+
+
+def test_a_rule_stays_in_the_records_and_can_be_changed(project, capsys):
+    root, f = project
+    d = next(d for d in analyse(read(f)).decisions if d.text == "retries is 3")
+    assert cli.main(["mark", d.id, "rule", "--session", str(f)]) == 0
+    capsys.readouterr()
+    assert cli.main(["export", str(f)]) == 0
+    assert f"## {d.id}: retries is 3\n\n- Status: accepted, now a rule" in capsys.readouterr().out
+    assert cli.main(["mark", d.id, "fine", "--session", str(f)]) == 0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,12 +17,13 @@ class ReadError(Exception):
 class Op:
     """One action that worked. Files carry text before and after; before is None for a new file."""
 
-    kind: str  # "file" or "command"
+    kind: str  # "file", "command" or "read"
     path: str = ""
     before: str | None = None
     after: str = ""
     piece: bool = False  # only the edited piece is known, not the whole file
     command: str = ""
+    cwd: str = ""  # the folder a command ran in
 
 
 @dataclass
@@ -47,7 +49,8 @@ class Session:
 
 HOOK_TEXT = "mollae compared your work with"
 NOT_TYPED = re.compile(r"\s*(?:<(?:task-notification|local-command-stdout|local-command-stderr|bash-stdout)\b|\[Request interrupted|Caveat: The messages below)")
-HEREDOC_FILE = re.compile(r"^[^\n#]*?\bcat\s*>\s*(?P<path>\"[^\"\n]+\"|'[^'\n]+'|[^\s<>|;&]+)\s*<<-?\s*(['\"]?)(?P<tag>\w+)\2[^\n]*\n(?P<body>.*?)^\s*(?P=tag)\s*$", re.S | re.M)
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+HEREDOC_FILE = re.compile(r"[^#]*?\bcat\s*>\s*(\"[^\"]+\"|'[^']+'|[^\s<>|;&]+)\s*$")
 
 
 def _parts(d: dict) -> list[dict]:
@@ -88,16 +91,39 @@ def _file_op(name: str, given: dict, result: object) -> Op | None:
     return Op("file", path, "\n".join(str(e.get("old_string", "")) for e in edits), "\n".join(str(e.get("new_string", "")) for e in edits), piece=True)
 
 
-def _command_ops(command: str) -> list[Op]:
+def heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
+    """The command without its here-documents, and each document with the text that stood before its <<."""
+    lines = command.split("\n")
+    ends: dict[str, list[int]] = {}
+    for i, line in enumerate(lines):
+        ends.setdefault(line.strip(), []).append(i)
+    kept, found, i = [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if m := HEREDOC.search(line):
+            closing = ends.get(m[2], [])
+            at = bisect_left(closing, i)
+            if at < len(closing):
+                found.append((line[: m.start()], "".join(x + "\n" for x in lines[i : closing[at]])))
+                line, i = line[: m.start()] + line[m.end() :], closing[at] + 1
+        kept.append(line)
+    return "\n".join(kept), found
+
+
+def _command_ops(command: str, cwd: str = "") -> list[Op]:
     """A command, plus the files it writes with cat and a here-document."""
-    ops = [Op("file", m["path"].strip("\"'"), None, m["body"]) for m in HEREDOC_FILE.finditer(command) if "$" not in m["path"]]
-    return [*ops, Op("command", command=command)]
+    ops = []
+    for opening, body in heredocs(command)[1]:
+        if (m := HEREDOC_FILE.match(opening)) and "$" not in m[1]:
+            ops.append(Op("file", m[1].strip("\"'"), None, body))
+    return [*ops, Op("command", command=command, cwd=cwd)]
 
 
 def read(path: Path, last_message: str | None = None) -> Session:
     s = Session(path)
     turn = Turn()
-    waiting: dict[str, tuple[Turn, str, dict]] = {}
+    waiting: dict[str, tuple[Turn, str, dict, str]] = {}
     tail: list[str] = []  # text since the last action in this turn
 
     def close() -> None:
@@ -146,13 +172,13 @@ def read(path: Path, last_message: str | None = None) -> Session:
                         turn.said += tail
                         tail = []
                         given = x.get("input")
-                        waiting[str(x.get("id"))] = (turn, str(x.get("name", "")), given if isinstance(given, dict) else {})
+                        waiting[str(x.get("id"))] = (turn, str(x.get("name", "")), given if isinstance(given, dict) else {}, str(d.get("cwd") or ""))
                 continue
             results = [x for x in parts if x.get("type") == "tool_result"]
             for x in results:
                 if (w := waiting.pop(str(x.get("tool_use_id")), None)) is None or x.get("is_error"):
                     continue
-                where, name, given = w
+                where, name, given, folder = w
                 c = x.get("content")
                 shown = c if isinstance(c, str) else _text([y for y in c if isinstance(y, dict)]) if isinstance(c, list) else ""
                 result = d.get("toolUseResult") or shown
@@ -160,7 +186,11 @@ def read(path: Path, last_message: str | None = None) -> Session:
                     if op := _file_op(name, given, result):
                         where.ops.append(op)
                 elif name == "Bash":
-                    where.ops += _command_ops(str(given.get("command", "")))
+                    where.ops += _command_ops(str(given.get("command", "")), folder)
+                elif name == "Read":
+                    file = result.get("file") if isinstance(result, dict) else None
+                    if isinstance(file, dict) and isinstance(file.get("content"), str):
+                        where.ops.append(Op("read", str(given.get("file_path", "")), after=file["content"]))
                 elif name == "AskUserQuestion":
                     # The question and the answer together are what the person decided.
                     where.user += "\n" + shown
