@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 (2026-12-30)
+
+- The Stop hook ended with an error message when its input was empty, broken or not UTF-8, or when the session file did not exist. It now lets the agent stop and says nothing.
+
 ## 0.1.1 (2026-12-30)
 
 Wrong results that were fixed:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mollae"
-version = "0.1.1"
+version = "0.1.2"
 description = "Lists the decisions a coding agent made without asking you, and whether its final message told you."
 readme = "README.md"
 license = "MIT"

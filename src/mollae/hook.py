@@ -18,7 +18,10 @@ def handle(d: dict) -> dict:
     # stop_hook_active means the agent is already going on because of a Stop hook. Asking again could loop.
     if d.get("hook_event_name") != "Stop" or d.get("stop_hook_active") or not d.get("transcript_path"):
         return {}
-    session = read(Path(d["transcript_path"]).expanduser(), last_message=d.get("last_assistant_message"))
+    path = Path(d["transcript_path"]).expanduser()
+    if not path.is_file():  # nothing to compare with
+        return {}
+    session = read(path, last_message=d.get("last_assistant_message"))
     if session.turns[-1].asked:  # asked before in this turn, and background work woke the agent since
         return {}
     session.cwd = session.cwd or str(d.get("cwd") or "")
@@ -42,6 +45,9 @@ def handle(d: dict) -> dict:
 def run() -> int:
     try:
         d = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except (ValueError, RecursionError):  # empty, broken or not UTF-8: nothing that the person could act on
+        return 0
+    try:
         out = handle(d if isinstance(d, dict) else {})
     except Exception as e:  # the session must be able to end whatever happens here
         print(f"mollae hook failed: {type(e).__name__}: {e}", file=sys.stderr)

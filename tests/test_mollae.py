@@ -298,12 +298,14 @@ def test_hook_looks_at_the_last_turn_only(tmp_path):
 
 def test_hook_command_line(project, monkeypatch, capsysbinary):
     _, f = project
-    for given, code in ((json.dumps({"hook_event_name": "Stop", "transcript_path": str(f)}), 0), ("not json", 1), (json.dumps({"hook_event_name": "Stop", "transcript_path": "nowhere.jsonl"}), 1)):
+    empty = f.with_name("empty.jsonl")
+    empty.write_text("", encoding="utf-8")
+    for given, code in ((json.dumps({"hook_event_name": "Stop", "transcript_path": str(f)}), 0), (json.dumps({"hook_event_name": "Stop", "transcript_path": str(empty)}), 1)):
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(given.encode())))
         assert hook.run() == code
     out = capsysbinary.readouterr()
     assert json.loads(out.out)["hookSpecificOutput"]["additionalContext"].startswith("mollae compared")
-    assert b"cannot read nowhere.jsonl" in out.err
+    assert b"has no messages in it" in out.err
 
 
 def test_disclosure_after_the_hook_counts(tmp_path):
@@ -631,3 +633,16 @@ def test_a_rule_stays_in_the_records_and_can_be_changed(project, capsys):
     assert cli.main(["export", str(f)]) == 0
     assert f"## {d.id}: retries is 3\n\n- Status: accepted, now a rule" in capsys.readouterr().out
     assert cli.main(["mark", d.id, "fine", "--session", str(f)]) == 0
+
+
+# ---- 0.1.2 ----
+
+
+@pytest.mark.parametrize(
+    "given",
+    [b"", b'{"hook_event_name": "Stop"', b'{"cwd": "\xff\xfe"}', b'{"hook_event_name": "Stop", "transcript_path": "nowhere.jsonl"}'],
+    ids=["empty", "broken", "not UTF-8", "no transcript"],
+)
+def test_hook_says_nothing_when_there_is_nothing_to_check(tmp_path, given):
+    r = subprocess.run([sys.executable, "-m", "mollae", "hook"], input=given, capture_output=True, cwd=tmp_path, timeout=60)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
